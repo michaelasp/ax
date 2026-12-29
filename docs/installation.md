@@ -234,7 +234,7 @@ kubectl --context "$AX_CONTEXT" -n ax-system rollout status deployment/ax-server
 ```
 
 Use the edited file rather than `make deploy`, which renders the checked-in
-manifest again. The `postgres:17-alpine` tag and OS/Python build dependencies
+manifest again. OS/Python build dependencies
 remain mutable. Retain the resolved manifest, source refs, module versions, and
 the AX image digests with your deployment records. The saved
 `cli-build-info.txt` includes `vcs.revision`, and `ax version` prints its first
