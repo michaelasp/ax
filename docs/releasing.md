@@ -99,6 +99,16 @@ the tag-only reference resolved at install time when `ServerImageDigest` is
 unset), and `--runner-volume-image` in the same way; unversioned dev builds
 still require both flags or `$AX_SERVER_IMAGE` and `$AX_RUNNER_VOLUME_IMAGE`.
 
+A release also publishes `ghcr.io/google/ax/ax-local-node`, the Kind node
+image of [`hack/build-local-node-image.sh`](../hack/build-local-node-image.sh)
+that already holds what a new local cluster downloads. It is not in
+`RELEASE_IMAGES`: its tag is the Substrate version and a key of what the image
+holds, not the release tag, so a release that did not change the Substrate
+manifests finds the image and pushes nothing. Each architecture is built on a
+runner of that architecture and the two are joined into one image. Nothing uses
+the published image yet; `ax local start` still creates clusters from the stock
+Kind node image unless it is given `--node-image`.
+
 GitHub creates a new package as private: after the first release that
 publishes a new package, an owner of the `google` organization must make it
 public and link it to this repository, otherwise clusters cannot pull it

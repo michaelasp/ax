@@ -17,11 +17,15 @@
 #   1. images:  builds ax-server and ax-runner-volume for
 #               linux/amd64 and linux/arm64 and pushes them to
 #               ghcr.io/google/ax/<image>:<tag>.
-#   2. release: builds the ax CLI, renders deploy/ax-server.yaml with
+#   2. node-image-arch, node-image: build the Kind node image that holds what
+#               a new local cluster downloads (hack/build-local-node-image.sh)
+#               and push it to ghcr.io/google/ax/ax-local-node. Nothing uses
+#               the published image yet.
+#   3. release: builds the ax CLI, renders deploy/ax-server.yaml with
 #               ax-server and the runner volume pinned by digest, verifies
 #               install.sh, and publishes the GitHub release with generated
 #               notes and those files attached.
-#   3. verify-release: installs the published release via install.sh, runs
+#   4. verify-release: installs the published release via install.sh, runs
 #                      zero-flag ax local start and ax install on Kind, applies
 #                      the release manifests, and runs tasks against the
 #                      published ghcr.io/google/ax images.
@@ -47,6 +51,9 @@ on:
     paths:
     - '.github/workflows/release.yml'
     - 'hack/release/**'
+    - 'hack/build-local-node-image.sh'
+    - 'internal/install/substrate/manifests/**'
+    - 'internal/install/cluster/provider.go'
     - 'Dockerfile.*'
     - '.dockerignore'
     - 'deploy/**'
@@ -192,6 +199,107 @@ jobs:
           echo "::error::The rerun rebuilt an image"
           exit 1
         fi
+
+  # Builds the Kind node image of hack/build-local-node-image.sh on a runner of
+  # each architecture: the build runs containerd in a privileged container,
+  # which the emulation of the images job does not carry. The tag of the image
+  # is a key of what it holds, so a release that did not change the Substrate
+  # manifests finds the image in the registry and pushes nothing.
+  node-image-arch:
+    name: node-image (${{ matrix.arch }})
+    if: github.repository == 'google/ax' || github.event_name == 'pull_request' || inputs.dry_run
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arch: amd64
+          runner: ubuntu-latest
+        - arch: arm64
+          runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    # Receives the image in a dry run.
+    services:
+      registry:
+        image: registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+        ports:
+        - 5000:5000
+    env:
+      CONTAINER_CLI: docker
+      IMAGE_ARCH: ${{ matrix.arch }}
+      PUSH: 'true'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ env.REF }}
+        persist-credentials: false
+
+    - name: Log in to ghcr.io
+      if: env.DRY_RUN != 'true'
+      env:
+        TOKEN: ${{ github.token }}
+      run: echo "${TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+
+    - name: Build and push the node image
+      env:
+        NODE_IMAGE_REPO: ${{ env.DRY_RUN == 'true' && 'localhost:5000/ax/ax-local-node' || 'ghcr.io/google/ax/ax-local-node' }}
+      run: |
+        image="$(hack/build-local-node-image.sh)"
+        echo "### Node image ${IMAGE_ARCH} (dry run: ${DRY_RUN})" >> "${GITHUB_STEP_SUMMARY}"
+        echo "- \`${image}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+    # A rerun must find the image, and --merge must join it. The job's
+    # registry starts empty and holds one architecture, so only a dry run can
+    # exercise this before a tag.
+    - name: Rerun reuses the image and --merge joins it (dry run)
+      if: env.DRY_RUN == 'true'
+      env:
+        NODE_IMAGE_REPO: localhost:5000/ax/ax-local-node
+      run: |
+        hack/build-local-node-image.sh 2> /tmp/rerun.log
+        if ! grep -q 'exists; not rebuilding it' /tmp/rerun.log; then
+          cat /tmp/rerun.log
+          echo "::error::The rerun rebuilt the node image"
+          exit 1
+        fi
+        IMAGE_ARCHES="${IMAGE_ARCH}" hack/build-local-node-image.sh --merge
+
+  # Joins the node images of node-image-arch into one multi-arch image. A dry
+  # run has no registry that both of those jobs can push to, so each of them
+  # checks --merge by itself instead.
+  node-image:
+    needs: node-image-arch
+    if: github.repository == 'google/ax' && github.event_name != 'pull_request' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CONTAINER_CLI: docker
+      NODE_IMAGE_REPO: ghcr.io/google/ax/ax-local-node
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ env.REF }}
+        persist-credentials: false
+
+    - name: Log in to ghcr.io
+      env:
+        TOKEN: ${{ github.token }}
+      run: echo "${TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+
+    - name: Push the multi-arch node image
+      run: |
+        image="$(hack/build-local-node-image.sh --merge)"
+        digest="$(docker buildx imagetools inspect "${image}" --format '{{json .Manifest}}' | jq -r .digest)"
+        echo "### Node image" >> "${GITHUB_STEP_SUMMARY}"
+        echo "- \`${image}@${digest}\`" >> "${GITHUB_STEP_SUMMARY}"
 
   release:
     needs: images

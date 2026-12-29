@@ -193,10 +193,21 @@ if [[ "${NODE_IMAGE_REPO}" == localhost:* || "${NODE_IMAGE_REPO}" == 127.0.0.1:*
   manifest_flags="--insecure"
 fi
 
-# in_registry reports whether the registry has image $1.
+# in_registry reports whether the registry has image $1, and stops the script
+# when it cannot tell: building then would replace an image that may exist.
+# ghcr.io answers "denied" for a package that was never pushed. It gives the
+# same answer without access, and then the push fails too.
 in_registry() {
+  local err
   # shellcheck disable=SC2086
-  docker manifest inspect ${manifest_flags} "$1" > /dev/null 2>&1
+  if err="$(docker manifest inspect ${manifest_flags} "$1" 2>&1 > /dev/null)"; then
+    return 0
+  fi
+  case "${err}" in
+    *"no such manifest"* | *"manifest unknown"* | *"not found"* | *"denied"*) return 1 ;;
+  esac
+  echo "cannot check whether $1 is in the registry: ${err}" >&2
+  exit 1
 }
 
 if [[ "${mode}" == "merge" ]]; then
